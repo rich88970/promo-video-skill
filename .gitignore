@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.promo-work/
+*-preview/
+node_modules/

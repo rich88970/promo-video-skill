@@ -1,0 +1,474 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>promo player</title>
+<!-- 推廣影片的合成頁：render.mjs 會把分鏡（sb.js）放在旁邊，然後一格一格呼叫 __seek(t) 截圖。
+     所有動畫都是「時間 t 的函式」，不用 CSS transition，所以每次渲染結果都一樣。 -->
+<link id="font-link" rel="stylesheet" href="">
+<style>
+  :root { --accent: #ffb400; --accent2: #3ad1ff; --bg: #0b0d12; --fg: #ffffff; --muted: rgba(255,255,255,.72); --u: 10.8px; --font: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", "Heiti TC", sans-serif; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; background: #000; overflow: hidden; }
+  #stage { position: absolute; left: 0; top: 0; overflow: hidden; background: var(--bg); font-family: var(--font); color: var(--fg); }
+  .scene { position: absolute; inset: 0; overflow: hidden; will-change: transform, opacity; }
+  .layer { position: absolute; inset: 0; }
+  .media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform-origin: 50% 50%; }
+  .media.contain { object-fit: contain; }
+  .scrim-bottom { background: linear-gradient(to top, rgba(0,0,0,.88) 0%, rgba(0,0,0,.55) 30%, rgba(0,0,0,0) 62%); }
+  .scrim-left { background: linear-gradient(to right, rgba(0,0,0,.85) 0%, rgba(0,0,0,.5) 38%, rgba(0,0,0,0) 70%); }
+  .scrim-all { background: rgba(0,0,0,.5); }
+  .vignette { background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,.55) 100%); }
+  .bg-pattern { background:
+      radial-gradient(circle at 20% 20%, color-mix(in srgb, var(--accent) 28%, transparent) 0, transparent 42%),
+      radial-gradient(circle at 85% 80%, color-mix(in srgb, var(--accent2) 24%, transparent) 0, transparent 45%),
+      var(--bg); }
+  .grid-lines { background-image: linear-gradient(rgba(255,255,255,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.05) 1px, transparent 1px); background-size: calc(var(--u)*6) calc(var(--u)*6); }
+
+  .txt { position: absolute; }
+  .kicker { display: inline-block; font-weight: 800; letter-spacing: .08em; font-size: calc(var(--u)*2.3); color: #111; background: var(--accent); padding: calc(var(--u)*.45) calc(var(--u)*1.2); border-radius: calc(var(--u)*.5); }
+  .headline { font-weight: 900; line-height: 1.12; font-size: calc(var(--u)*7.2); letter-spacing: .01em; text-shadow: 0 calc(var(--u)*.3) calc(var(--u)*2) rgba(0,0,0,.55); }
+  .headline.xl { font-size: calc(var(--u)*10); }
+  .headline.md { font-size: calc(var(--u)*5.6); }
+  .sub { font-weight: 600; font-size: calc(var(--u)*3); line-height: 1.4; color: var(--muted); text-shadow: 0 calc(var(--u)*.2) calc(var(--u)*1.2) rgba(0,0,0,.6); }
+  .accent { color: var(--accent); }
+  .ch { display: inline-block; white-space: pre; will-change: transform, opacity; }
+  .line { display: block; white-space: nowrap; }
+
+  .frame { position: absolute; border-radius: calc(var(--u)*1.6); overflow: hidden; box-shadow: 0 calc(var(--u)*3) calc(var(--u)*8) rgba(0,0,0,.6), 0 0 0 calc(var(--u)*.35) rgba(255,255,255,.12); background: #000; }
+  .frame .bar { height: calc(var(--u)*3); background: #1c1f26; display: flex; align-items: center; gap: calc(var(--u)*.8); padding-left: calc(var(--u)*1.4); }
+  .frame .bar i { width: calc(var(--u)*1.1); height: calc(var(--u)*1.1); border-radius: 50%; background: #ff5f57; display: block; }
+  .frame .bar i:nth-child(2) { background: #febc2e; } .frame .bar i:nth-child(3) { background: #28c840; }
+  .frame .shot { position: absolute; left: 0; right: 0; bottom: 0; overflow: hidden; }
+
+  .list-item { display: flex; align-items: center; gap: calc(var(--u)*2.2); margin: calc(var(--u)*1.6) 0; }
+  .list-icon { flex: none; width: calc(var(--u)*7.5); height: calc(var(--u)*7.5); border-radius: calc(var(--u)*1.8); display: grid; place-items: center; font-size: calc(var(--u)*4); background: color-mix(in srgb, var(--accent) 22%, rgba(255,255,255,.06)); box-shadow: inset 0 0 0 calc(var(--u)*.25) color-mix(in srgb, var(--accent) 70%, transparent); }
+  .list-text b { display: block; font-size: calc(var(--u)*3.9); font-weight: 900; }
+  .list-text span { display: block; font-size: calc(var(--u)*2.5); color: var(--muted); font-weight: 600; margin-top: calc(var(--u)*.3); }
+
+  .stat { text-align: center; }
+  .stat .num { font-size: calc(var(--u)*11); font-weight: 900; color: var(--accent); line-height: 1; font-variant-numeric: tabular-nums; }
+  .stat .lbl { font-size: calc(var(--u)*2.8); font-weight: 700; color: var(--muted); margin-top: calc(var(--u)*1); }
+
+  .cta-pill { display: inline-block; font-weight: 900; font-size: calc(var(--u)*3.6); color: #111; background: var(--accent); padding: calc(var(--u)*1.3) calc(var(--u)*4); border-radius: 999px; box-shadow: 0 0 calc(var(--u)*4) color-mix(in srgb, var(--accent) 60%, transparent); }
+  /* 網址是結尾最重要的資訊：夠大、夠亮，底下一條強調色的線 */
+  .url { display: inline-block; font-size: calc(var(--u)*3.8); font-weight: 800; color: var(--fg); letter-spacing: .03em; padding: calc(var(--u)*.6) calc(var(--u)*2); border-radius: calc(var(--u)*1); background: rgba(0,0,0,.45); box-shadow: inset 0 calc(var(--u)*-.35) 0 var(--accent); text-shadow: 0 0 calc(var(--u)*1.2) rgba(0,0,0,.7); }
+  .logo-img { max-width: calc(var(--u)*40); max-height: calc(var(--u)*22); object-fit: contain; }
+
+  #watermark { position: absolute; right: calc(var(--u)*2.4); top: calc(var(--u)*2.2); opacity: .85; font-weight: 900; font-size: calc(var(--u)*2.2); letter-spacing: .06em; text-shadow: 0 0 calc(var(--u)*1) rgba(0,0,0,.7); }
+  #watermark img { height: calc(var(--u)*5); }
+  #flash { position: absolute; inset: 0; background: #fff; opacity: 0; pointer-events: none; }
+  #progress { position: absolute; left: 0; bottom: 0; height: calc(var(--u)*.45); background: var(--accent); width: 0; }
+</style>
+</head>
+<body>
+<div id="stage"><div id="scenes"></div><div id="watermark"></div><div id="flash"></div><div id="progress"></div></div>
+<script src="sb.js"></script>
+<script>
+(() => {
+'use strict';
+const SB = window.__SB;
+const [W, H] = SB.size;
+const U = Math.min(W, H) / 100;
+const PORTRAIT = H > W;
+const stage = document.getElementById('stage');
+stage.style.width = W + 'px'; stage.style.height = H + 'px';
+const root = document.documentElement.style;
+root.setProperty('--u', U + 'px');
+const th = SB.theme || {};
+if (th.accent) root.setProperty('--accent', th.accent);
+if (th.accent2) root.setProperty('--accent2', th.accent2);
+if (th.bg) root.setProperty('--bg', th.bg);
+if (th.font) root.setProperty('--font', th.font);
+if (th.fontUrl) document.getElementById('font-link').href = th.fontUrl;
+
+// ---------- 小工具 ----------
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, k) => a + (b - a) * k;
+const E = {
+  out: (k) => 1 - Math.pow(1 - k, 3),
+  outBack: (k) => { const c = 1.70158; return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2); },
+  inOut: (k) => (k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2),
+  in: (k) => k * k * k,
+};
+const prog = (t, start, dur) => clamp((t - start) / dur);
+const el = (tag, cls, parent, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; if (parent) parent.appendChild(e); return e; };
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+// 文字：每個字一個 span，**粗體** 標成強調色，\n 換行。回傳 { node, chars }
+function kinetic(text, cls, parent) {
+  const box = el('div', cls, parent);
+  const chars = [];
+  String(text ?? '').split('\n').forEach((lineText) => {
+    const line = el('span', 'line', box);
+    const parts = lineText.split(/(\*\*[^*]+\*\*)/g).filter(Boolean);
+    for (const part of parts) {
+      const hot = part.startsWith('**') && part.endsWith('**');
+      const s = hot ? part.slice(2, -2) : part;
+      // 中文一個字一格；英文一個詞一格（保留空白）
+      const tokens = s.match(/[⺀-鿿豈-﫿＀-￯]|[^\s⺀-鿿豈-﫿＀-￯]+|\s+/g) || [];
+      for (const tok of tokens) {
+        const c = el('span', 'ch' + (hot ? ' accent' : ''), line);
+        c.textContent = tok;
+        chars.push(c);
+      }
+    }
+  });
+  return { node: box, chars };
+}
+// 字一個一個跳出來
+function animChars(chars, lt, start, { stagger = .035, dur = .45, style = 'pop' } = {}) {
+  chars.forEach((c, i) => {
+    const k = prog(lt, start + i * stagger, dur);
+    if (style === 'rise') {
+      const e = E.out(k);
+      c.style.opacity = e; c.style.transform = `translateY(${(1 - e) * 0.6}em)`;
+    } else if (style === 'type') {
+      c.style.opacity = k > 0 ? 1 : 0; c.style.transform = 'none';
+    } else {
+      const e = E.outBack(k);
+      c.style.opacity = clamp(k * 2.5); c.style.transform = `translateY(${(1 - e) * 0.45}em) scale(${lerp(.4, 1, e)})`;
+    }
+  });
+  return start + chars.length * stagger + dur;
+}
+function fadeIn(node, lt, start, dur = .5, dy = 1.2) {
+  const e = E.out(prog(lt, start, dur));
+  node.style.opacity = e; node.style.transform = `translateY(${(1 - e) * dy * U}px)`;
+}
+
+// ---------- 素材（圖片、影片幀序列） ----------
+const pendingDecodes = [];
+function mediaNode(m, parent, cls = 'media') {
+  if (!m) return null;
+  const img = el('img', cls, parent);
+  img.decoding = 'sync';
+  if (m.fit === 'contain') img.classList.add('contain');
+  if (m.position) img.style.objectPosition = m.position;
+  img.__m = m;
+  img.__src = null;
+  return img;
+}
+function setMediaTime(img, lt) {
+  if (!img) return;
+  const m = img.__m;
+  let src;
+  if (m.frames) {
+    const idx = clamp(Math.floor(lt * (m.speed || 1) * m.frames.fps + 1e-6), 0, m.frames.count - 1) + 1;
+    src = `${m.frames.dir}/${String(idx).padStart(6, '0')}.jpg`;
+  } else src = m.src;
+  if (src !== img.__src) {
+    img.__src = src;
+    img.src = src;
+    pendingDecodes.push(img.decode().catch(() => {}));
+  }
+}
+// 圖片的鏡頭運動（Ken Burns）
+function camera(img, lt, dur, motion = 'zoom-in', strength = 1) {
+  if (!img) return;
+  const k = E.inOut(clamp(lt / Math.max(dur, .01)));
+  const s = .08 * strength;
+  let sc = 1, x = 0, y = 0;
+  switch (motion) {
+    case 'zoom-in': sc = 1 + s * k; break;
+    case 'zoom-out': sc = 1 + s * (1 - k); break;
+    case 'pan-left': sc = 1 + s; x = lerp(s * 40, -s * 40, k); break;
+    case 'pan-right': sc = 1 + s; x = lerp(-s * 40, s * 40, k); break;
+    case 'pan-up': sc = 1 + s; y = lerp(s * 40, -s * 40, k); break;
+    case 'pan-down': sc = 1 + s; y = lerp(-s * 40, s * 40, k); break;
+    case 'punch': sc = 1 + s * 1.5 * (1 - E.out(clamp(lt / .5))) + s * .3 * k; break;
+    case 'none': default: break;
+  }
+  if (img.__m.focus) img.style.transformOrigin = img.__m.focus; // 往哪裡拉近，例如 "20% 15%"
+  img.style.transform = `translate(${x}%, ${y}%) scale(${sc})`;
+}
+
+// ---------- 場景種類 ----------
+// 每種回傳 { node, update(lt) }。lt＝場景內的時間（秒），可能超過 duration（轉場時舊場景還在畫）
+const BUILD = {};
+
+// hook：滿版畫面＋正中間的大字（開場抓注意力）
+BUILD.hook = (s, node) => {
+  const img = mediaNode(s.media, node);
+  const dim = el('div', 'layer', node); dim.style.background = `rgba(0,0,0,${s.dim ?? .45})`;
+  el('div', 'layer vignette', node);
+  const wrap = el('div', 'txt', node);
+  Object.assign(wrap.style, { left: '6%', right: '6%', top: '50%', transform: 'translateY(-50%)', textAlign: 'center' });
+  const kick = s.kicker ? el('div', 'kicker', wrap, esc(s.kicker)) : null;
+  if (kick) kick.style.marginBottom = U * 2.2 + 'px';
+  const hl = kinetic(s.headline, 'headline ' + (s.size || 'xl'), wrap);
+  const rule = el('div', '', wrap);
+  Object.assign(rule.style, { height: U * .6 + 'px', width: U * 14 + 'px', margin: `${U * 2}px auto 0`, background: 'var(--accent)', borderRadius: U + 'px', transformOrigin: '50% 50%' });
+  const sub = s.sub ? el('div', 'sub', wrap, esc(s.sub)) : null;
+  if (sub) sub.style.marginTop = U * 1.6 + 'px';
+  return { update(lt) {
+    rule.style.transform = `scaleX(${E.out(prog(lt, .35, .5))})`;
+    setMediaTime(img, lt);
+    camera(img, lt, s.duration, s.motion || 'zoom-in', s.motionStrength);
+    if (img && s.media?.blur) img.style.filter = `blur(${s.media.blur * U}px)`;
+    if (kick) fadeIn(kick, lt, .1, .4);
+    const end = animChars(hl.chars, lt, .2, { style: s.textStyle || 'pop', stagger: s.stagger ?? .045 });
+    if (sub) fadeIn(sub, lt, Math.min(end, s.duration * .6), .5);
+    hl.node.style.transform = `scale(${1 + .04 * clamp(lt / s.duration)})`;
+  } };
+};
+
+// media：滿版畫面＋左下的標題（介紹一個賣點）
+BUILD.media = (s, node) => {
+  const img = mediaNode(s.media, node);
+  el('div', 'layer ' + (PORTRAIT ? 'scrim-bottom' : (s.align === 'left' ? 'scrim-left' : 'scrim-bottom')), node);
+  const wrap = el('div', 'txt', node);
+  if (PORTRAIT) Object.assign(wrap.style, { left: '7%', right: '7%', bottom: '12%' });
+  else if (s.align === 'left') Object.assign(wrap.style, { left: '6%', width: '46%', top: '50%', transform: 'translateY(-50%)' });
+  else Object.assign(wrap.style, { left: '6%', right: '6%', bottom: '9%' });
+  const kick = s.kicker ? el('div', 'kicker', wrap, esc(s.kicker)) : null;
+  if (kick) kick.style.marginBottom = U * 1.6 + 'px';
+  const hl = kinetic(s.headline, 'headline ' + (s.size || ''), wrap);
+  const sub = s.sub ? el('div', 'sub', wrap, esc(s.sub)) : null;
+  if (sub) sub.style.marginTop = U * 1.4 + 'px';
+  return { update(lt) {
+    setMediaTime(img, lt);
+    camera(img, lt, s.duration, s.motion || (s.media?.frames ? 'none' : 'zoom-in'), s.motionStrength);
+    if (kick) fadeIn(kick, lt, .15, .4);
+    const end = animChars(hl.chars, lt, .3, { style: s.textStyle || 'rise', stagger: s.stagger ?? .03 });
+    if (sub) fadeIn(sub, lt, Math.min(end - .2, s.duration * .5), .5);
+  } };
+};
+
+// framed：畫面放在視窗框裡（App、網站、介面），背景是同一張的模糊版
+BUILD.framed = (s, node) => {
+  const bg = mediaNode(s.media, node);
+  if (bg) bg.style.filter = `blur(${U * 3}px) brightness(.45) saturate(1.2)`;
+  el('div', 'layer grid-lines', node);
+  const frame = el('div', 'frame', node);
+  // 視窗框：標題下面剩下的空間盡量塞滿（橫式約佔 70% 高）
+  const ratio = s.media?.aspect || (16 / 9);
+  const barH = s.chrome === false ? 0 : U * 3;
+  const maxH = (PORTRAIT ? H * .56 : H * .71), maxW = W * (PORTRAIT ? .9 : .8);
+  let w = Math.min(maxW, (maxH - barH) * ratio);
+  const h = w / ratio + barH;
+  // 橫式：標題下面；直式：標題下面的空間裡垂直置中
+  const top = PORTRAIT ? Math.max(H * .3, H * .3 + (H * .62 - h) / 2) : H * .25;
+  Object.assign(frame.style, { width: w + 'px', height: h + 'px', left: (W - w) / 2 + 'px', top: top + 'px' });
+  if (s.chrome !== false) el('div', 'bar', frame, '<i></i><i></i><i></i>');
+  const shotBox = el('div', 'shot', frame); shotBox.style.top = barH + 'px';
+  const img = mediaNode(s.media, shotBox);
+  const wrap = el('div', 'txt', node);
+  // 直式：標題貼在視窗框上方；橫式：放在最上面
+  Object.assign(wrap.style, PORTRAIT ? { left: '6%', right: '6%', bottom: (H - top + U * 4) + 'px', textAlign: 'center' } : { left: '6%', right: '6%', top: '6%', textAlign: 'center' });
+  const kick = s.kicker ? el('div', 'kicker', wrap, esc(s.kicker)) : null;
+  if (kick) kick.style.marginBottom = U * 1.2 + 'px';
+  const hl = kinetic(s.headline, 'headline ' + (s.size || 'md'), wrap);
+  const sub = s.sub ? el('div', 'sub', wrap, esc(s.sub)) : null;
+  if (sub) sub.style.marginTop = U * .8 + 'px';
+  return { update(lt) {
+    setMediaTime(bg, lt); setMediaTime(img, lt);
+    camera(img, lt, s.duration, s.motion || 'zoom-in', s.motionStrength ?? .6);
+    const e = E.out(prog(lt, .1, .8));
+    frame.style.transform = `perspective(${W * 1.5}px) translateY(${(1 - e) * 8 * U}px) rotateX(${(1 - e) * 14}deg) scale(${lerp(.92, 1, e) + .03 * clamp(lt / s.duration)})`;
+    frame.style.opacity = e;
+    if (kick) fadeIn(kick, lt, 0, .4);
+    const end = animChars(hl.chars, lt, .15, { style: 'rise', stagger: s.stagger ?? .03 });
+    if (sub) fadeIn(sub, lt, end - .2, .5);
+  } };
+};
+
+// list：2～4 個重點，一個一個出現（icon 可以是 emoji 或短字）
+BUILD.list = (s, node) => {
+  const bg = mediaNode(s.media, node);
+  if (bg) bg.style.filter = `blur(${U * 2.5}px) brightness(.35)`;
+  else el('div', 'layer bg-pattern', node);
+  el('div', 'layer grid-lines', node);
+  const wrap = el('div', 'txt', node);
+  Object.assign(wrap.style, PORTRAIT ? { left: '8%', right: '8%', top: '50%', transform: 'translateY(-50%)' } : { left: '10%', right: '10%', top: '50%', transform: 'translateY(-50%)' });
+  if (PORTRAIT) wrap.style.setProperty('--u', U * 1.3 + 'px'); // 直式畫面窄，列表放大一點
+  const hl = s.headline ? kinetic(s.headline, 'headline md', wrap) : null;
+  if (hl) hl.node.style.marginBottom = U * 3 + 'px';
+  const items = (s.items || []).map((it) => {
+    const row = el('div', 'list-item', wrap);
+    el('div', 'list-icon', row, esc(it.icon ?? '✦'));
+    const tx = el('div', 'list-text', row);
+    el('b', '', tx, esc(it.title));
+    if (it.text) el('span', '', tx, esc(it.text));
+    return row;
+  });
+  return { update(lt) {
+    setMediaTime(bg, lt);
+    const end = hl ? animChars(hl.chars, lt, .1, { style: 'rise', stagger: .025 }) : 0;
+    const gap = s.itemGap ?? Math.min(.55, (s.duration - 1.2) / Math.max(1, items.length));
+    items.forEach((row, i) => {
+      const e = E.outBack(prog(lt, Math.max(.3, end - .3) + i * gap, .5));
+      row.style.opacity = clamp(e); row.style.transform = `translateX(${(1 - e) * -6 * U}px)`;
+    });
+  } };
+};
+
+// stat：大數字往上數（玩家數、評分、省下的時間⋯⋯）
+BUILD.stat = (s, node) => {
+  const bg = mediaNode(s.media, node);
+  if (bg) bg.style.filter = `blur(${U * 2}px) brightness(.35)`;
+  else el('div', 'layer bg-pattern', node);
+  const wrap = el('div', 'txt', node);
+  Object.assign(wrap.style, { left: '5%', right: '5%', top: '50%', transform: 'translateY(-50%)', display: 'flex', flexDirection: PORTRAIT ? 'column' : 'row', gap: U * 5 + 'px', justifyContent: 'center', alignItems: 'center' });
+  const hl = s.headline ? kinetic(s.headline, 'headline md', node) : null;
+  if (hl) Object.assign(hl.node.style, { position: 'absolute', left: '6%', right: '6%', top: PORTRAIT ? '12%' : '12%', textAlign: 'center' });
+  const stats = (s.stats || []).map((st) => {
+    const b = el('div', 'stat', wrap);
+    const n = el('div', 'num', b); el('div', 'lbl', b, esc(st.label));
+    return { b, n, st };
+  });
+  return { update(lt) {
+    setMediaTime(bg, lt);
+    if (hl) animChars(hl.chars, lt, .05, { style: 'rise', stagger: .025 });
+    stats.forEach(({ b, n, st }, i) => {
+      const k = prog(lt, .3 + i * .25, 1.2);
+      const v = Number(st.value) * E.out(k);
+      const dec = st.decimals ?? (String(st.value).includes('.') ? String(st.value).split('.')[1].length : 0);
+      n.textContent = (st.prefix || '') + v.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec }) + (st.suffix || '');
+      const e = E.outBack(prog(lt, .2 + i * .25, .5));
+      b.style.opacity = clamp(e); b.style.transform = `scale(${lerp(.6, 1, e)})`;
+    });
+  } };
+};
+
+// montage：一個場景裡快速切好幾段畫面（遊戲、活動很好用），標題壓在上面
+BUILD.montage = (s, node) => {
+  const imgs = (s.media || []).map((m) => mediaNode(m, node));
+  el('div', 'layer vignette', node);
+  el('div', 'layer scrim-bottom', node);
+  const wrap = el('div', 'txt', node);
+  Object.assign(wrap.style, PORTRAIT ? { left: '7%', right: '7%', bottom: '12%' } : { left: '6%', right: '6%', bottom: '9%' });
+  const kick = s.kicker ? el('div', 'kicker', wrap, esc(s.kicker)) : null;
+  if (kick) kick.style.marginBottom = U * 1.6 + 'px';
+  const hl = kinetic(s.headline, 'headline ' + (s.size || ''), wrap);
+  const per = s.cutEvery || s.duration / Math.max(1, imgs.length);
+  return { update(lt) {
+    const i = Math.min(imgs.length - 1, Math.floor(lt / per));
+    imgs.forEach((img, j) => {
+      img.style.visibility = j === i ? 'visible' : 'hidden';
+      if (j === i) { const l2 = lt - j * per; setMediaTime(img, l2); camera(img, l2, per, j % 2 ? 'zoom-out' : 'punch', .8); }
+    });
+    if (kick) fadeIn(kick, lt, .1, .4);
+    animChars(hl.chars, lt, .2, { style: 'pop', stagger: s.stagger ?? .035 });
+    // 每次切換閃一下
+    const since = lt - i * per;
+    node.style.filter = i > 0 && since < .12 ? `brightness(${1.6 - since * 5})` : '';
+  } };
+};
+
+// quote：評價、玩家心得
+BUILD.quote = (s, node) => {
+  const bg = mediaNode(s.media, node);
+  if (bg) bg.style.filter = `blur(${U * 2}px) brightness(.35)`;
+  else el('div', 'layer bg-pattern', node);
+  const wrap = el('div', 'txt', node);
+  Object.assign(wrap.style, { left: '10%', right: '10%', top: '50%', transform: 'translateY(-50%)', textAlign: 'center' });
+  const mark = el('div', '', wrap, '“'); Object.assign(mark.style, { fontSize: U * 16 + 'px', lineHeight: .6, color: 'var(--accent)', fontWeight: 900 });
+  const hl = kinetic(s.headline, 'headline md', wrap);
+  const by = s.sub ? el('div', 'sub', wrap, '— ' + esc(s.sub)) : null;
+  if (by) by.style.marginTop = U * 2 + 'px';
+  return { update(lt) {
+    setMediaTime(bg, lt);
+    fadeIn(mark, lt, 0, .4);
+    const end = animChars(hl.chars, lt, .2, { style: 'rise', stagger: .028 });
+    if (by) fadeIn(by, lt, end - .1, .5);
+  } };
+};
+
+// cta：結尾，名字、行動呼籲、網址
+BUILD.cta = (s, node) => {
+  const bg = mediaNode(s.media, node);
+  if (bg) bg.style.filter = `blur(${U * 1.2}px) brightness(.4) saturate(1.2)`;
+  else el('div', 'layer bg-pattern', node);
+  el('div', 'layer vignette', node);
+  const wrap = el('div', 'txt', node);
+  Object.assign(wrap.style, { left: '6%', right: '6%', top: '50%', transform: 'translateY(-50%)', textAlign: 'center' });
+  const logo = s.logo ? el('img', 'logo-img', wrap) : null;
+  if (logo) { logo.src = s.logo; logo.style.marginBottom = U * 2 + 'px'; }
+  const hl = kinetic(s.headline, 'headline ' + (s.size || 'xl'), wrap);
+  const sub = s.sub ? el('div', 'sub', wrap, esc(s.sub)) : null;
+  if (sub) sub.style.marginTop = U * 1.4 + 'px';
+  const btnBox = el('div', '', wrap); btnBox.style.marginTop = U * 4 + 'px';
+  const pill = s.button ? el('div', 'cta-pill', btnBox, esc(s.button)) : null;
+  const url = s.url ? el('div', 'url', wrap, esc(s.url)) : null;
+  if (url) url.style.marginTop = U * 2.4 + 'px';
+  return { update(lt) {
+    setMediaTime(bg, lt);
+    camera(bg, lt, s.duration, 'zoom-out', .6);
+    if (logo) { const e = E.outBack(prog(lt, 0, .6)); logo.style.opacity = clamp(e); logo.style.transform = `scale(${lerp(.5, 1, e)})`; }
+    const end = animChars(hl.chars, lt, logo ? .3 : .1, { style: 'pop', stagger: .04 });
+    if (sub) fadeIn(sub, lt, end - .2, .5);
+    if (pill) {
+      const e = E.outBack(prog(lt, end, .5));
+      const pulse = 1 + .035 * Math.sin(Math.max(0, lt - end - .5) * 6);
+      pill.style.opacity = clamp(e); pill.style.transform = `scale(${lerp(.6, 1, e) * pulse})`;
+    }
+    if (url) fadeIn(url, lt, end + .3, .5);
+  } };
+};
+
+// ---------- 時間軸 ----------
+const scenesBox = document.getElementById('scenes');
+let t0 = 0;
+const SC = SB.scenes.map((s, i) => {
+  const node = el('div', 'scene', scenesBox);
+  const b = (BUILD[s.type] || BUILD.media)(s, node);
+  const tr = i === 0 ? null : (s.transition || SB.transition || 'fade');
+  const trDur = tr === 'cut' || !tr ? 0 : (s.transitionDuration ?? (tr === 'flash' ? .3 : .45));
+  const sc = { s, node, ...b, start: t0, end: t0 + s.duration, tr, trDur, i };
+  t0 += s.duration;
+  return sc;
+});
+const TOTAL = t0;
+// 下一個場景轉進來的時候，這個場景還要多畫一下
+SC.forEach((sc, i) => { sc.visibleEnd = sc.end + (SC[i + 1]?.trDur || 0); });
+
+const wm = document.getElementById('watermark');
+if (th.watermark) { if (/\.(png|jpe?g|svg|webp)$/i.test(th.watermark)) el('img', '', wm).src = th.watermark; else wm.textContent = th.watermark; }
+else wm.remove();
+const flash = document.getElementById('flash');
+const bar = document.getElementById('progress');
+if (!th.progressBar) bar.remove();
+
+function applyTransition(sc, t) {
+  const k = sc.trDur ? clamp((t - sc.start) / sc.trDur) : 1;
+  const e = E.inOut(k);
+  const n = sc.node;
+  n.style.opacity = 1; n.style.transform = ''; n.style.clipPath = '';
+  if (k >= 1) return;
+  switch (sc.tr) {
+    case 'fade': n.style.opacity = e; break;
+    case 'slide': n.style.transform = `translateX(${(1 - e) * 100}%)`; break;
+    case 'slide-up': n.style.transform = `translateY(${(1 - e) * 100}%)`; break;
+    case 'zoom': n.style.opacity = e; n.style.transform = `scale(${lerp(1.25, 1, e)})`; break;
+    case 'wipe': n.style.clipPath = `polygon(0 0, ${e * 130}% 0, ${e * 130 - 30}% 100%, 0 100%)`; break;
+    case 'flash': n.style.opacity = k > .5 ? 1 : 0; break;
+    default: break;
+  }
+}
+
+window.__total = TOTAL;
+window.__scenes = SC.map((sc) => ({ start: sc.start, end: sc.end, type: sc.s.type, headline: sc.s.headline }));
+window.__seek = async (t) => {
+  pendingDecodes.length = 0;
+  let flashK = 0;
+  for (const sc of SC) {
+    const vis = t >= sc.start && t < sc.visibleEnd;
+    sc.node.style.display = vis ? '' : 'none';
+    if (!vis) continue;
+    sc.node.style.zIndex = String(sc.i);
+    applyTransition(sc, t);
+    sc.update(t - sc.start);
+    if (sc.tr === 'flash' && sc.trDur) { const d = Math.abs(t - sc.start - sc.trDur / 2) / (sc.trDur / 2); flashK = Math.max(flashK, clamp(1 - d)); }
+  }
+  flash.style.opacity = flashK * .9;
+  if (bar.isConnected) bar.style.width = (t / TOTAL * 100) + '%';
+  await Promise.all(pendingDecodes);
+  await document.fonts.ready;
+  return true;
+};
+(async () => { await document.fonts.ready; await window.__seek(0); window.__ready = true; })();
+})();
+</script>
+</body>
+</html>
